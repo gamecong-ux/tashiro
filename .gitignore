@@ -1,0 +1,6 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Godot MCP の生成物（スクリーンショット・Undo履歴）
+/addons/godot_mcp/cache/
