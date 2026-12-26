@@ -2,17 +2,7 @@ extends "res://tests/test_case.gd"
 ## 反射・すり抜け・予測の計算。
 
 const LINE_Y := 642.0
-
-
-func test_bar_angles() -> void:
-	for spec: Array in [[0.0, 0.0], [-80.0, -70.0], [80.0, 70.0], [40.0, 35.0], [-20.0, -17.5], [88.0, 70.0]]:
-		var dir := BallPath.bar_direction(480.0 + spec[0], 480.0, 160.0, 70.0)
-		check_near(rad_to_deg(Vector2.UP.angle_to(dir)), spec[1], 0.01, "接触位置 %.0f の反射角" % spec[0])
-	var previous := -INF
-	for x in range(-80, 81):
-		var angle := Vector2.UP.angle_to(BallPath.bar_direction(x, 0.0, 160.0, 70.0))
-		check(angle > previous, "反射角が連続的に増えない")
-		previous = angle
+const SPEED := 500.0
 
 
 func test_flat_surface_reflects_like_mirror() -> void:
@@ -56,7 +46,7 @@ func _slope_field(normal: Vector2) -> ArmorField:
 			if (Vector2(x + 0.5, y + 0.5) * 2.0 - Vector2(280, 210)).dot(normal) <= 0.0:
 				image.set_pixel(x, y, Color.WHITE)
 	var field := ArmorField.new()
-	field.setup([image, image, image] as Array[Image], Vector2(200, 70), Vector2(560, 420), BallPath.BALL_RADIUS)
+	field.setup([image, image, image, image] as Array[Image], Vector2(200, 70), Vector2(560, 420), BallPath.BALL_RADIUS)
 	return field
 
 
@@ -79,6 +69,9 @@ func test_ball_passes_through_destroyed_area() -> void:
 	check(event.kind == BallPath.Kind.WALL and event.position.y == 28.0, "穴を通って天井まで届く")
 	event = BallPath.next_event(field, PLAY_RECT, Vector2(540, 642), Vector2.UP, LINE_Y)
 	check(event.kind == BallPath.Kind.ARMOR, "残っている部分には当たる")
+	field.unlock_next()
+	event = BallPath.next_event(field, PLAY_RECT, Vector2(480, 642), Vector2.UP, LINE_Y)
+	check(event.kind == BallPath.Kind.ARMOR, "解放後は露出した Layer 2 に当たる")
 
 
 func test_motion_is_independent_of_step_size() -> void:
@@ -92,41 +85,36 @@ func test_motion_is_independent_of_step_size() -> void:
 
 func test_prediction_matches_actual() -> void:
 	seed(3)
-	var landed := 0
-	for i in 150:
-		var field := art_field() if i % 30 == 0 else null
-		if field:
-			_shared = field
-		_shared.carve(Vector2(randf_range(200, 760), randf_range(250, 490)), 40.0)
+	var hits := 0
+	var field := art_field()
+	for i in 300:
+		if i % 60 == 0:
+			field = art_field()
+		field.carve(Vector2(randf_range(200, 760), randf_range(70, 490)), 40.0)
 		var start := Vector2(randf_range(60, 900), LINE_Y)
 		var dir := Vector2.UP.rotated(randf_range(-1.2, 1.2))
-		var predicted := BallPath.predict(_shared, PLAY_RECT, start, dir, LINE_Y, 6, 40.0)
-		var actual := _fly(_shared.clone(), start, dir, 40.0, 7.3, predicted.points.size() - 1)
+		var predicted := BallPath.predict(field, PLAY_RECT, start, dir, LINE_Y)
+		var actual := _fly(field, start, dir, 40.0, 7.3, predicted.points.size() - 1)
 		check(actual == predicted.points.slice(1), "予測と実際の衝突地点が違う")
-		landed += int(predicted.reaches_line)
-	check(landed > 50, "落下まで予測できた例が少なすぎる: %d" % landed)
-	print("  150本中 %d 本を落下地点まで予測" % landed)
+		hits += int(predicted.hits_armor)
+	check(hits > 50 and hits < 300, "命中と素通りの両方を試していない: %d" % hits)
 
 
 func test_calculation_time() -> void:
 	var field := art_field()
 	seed(1)
-	for i in 40:
-		field.carve(Vector2(randf_range(200, 760), randf_range(250, 490)), 40.0)
-	for radius: float in [40.0, 120.0]:
-		var worst := 0
-		var total := 0
-		for i in 200:
-			var begin := Time.get_ticks_usec()
-			BallPath.predict(field, PLAY_RECT, Vector2(randf_range(60, 900), LINE_Y), Vector2.UP.rotated(randf_range(-1.2, 1.2)), LINE_Y, 6, radius)
-			var spent := Time.get_ticks_usec() - begin
-			worst = maxi(worst, spent)
-			total += spent
-		print("  予測計算 半径%d: 平均 %.2f ms, 最大 %.2f ms" % [radius, total / 200000.0, worst / 1000.0])
-		check(total / 200 < 16000, "予測が1フレームに収まらない")
-
-
-var _shared: ArmorField
+	var worst := 0
+	var total := 0
+	for i in 400:
+		field.carve(Vector2(randf_range(200, 760), randf_range(70, 490)), 25.0)
+		var dir := Vector2.UP.rotated(randf_range(-1.2, 1.2))
+		var begin := Time.get_ticks_usec()
+		BallPath.predict(field, PLAY_RECT, Vector2(480, 670), dir, 700.0)
+		var spent := Time.get_ticks_usec() - begin
+		worst = maxi(worst, spent)
+		total += spent
+	print("  予測計算: 平均 %.2f ms, 最大 %.2f ms" % [total / 400000.0, worst / 1000.0])
+	check(total / 400 < 8000, "予測が1フレームに収まらない")
 
 
 func _simulate(run_seed: int, step: float) -> Dictionary:
@@ -149,7 +137,10 @@ func _fly(field: ArmorField, start: Vector2, dir: Vector2, radius: float, step: 
 	while trail.size() < max_events:
 		var rest := step
 		while rest >= 0.0 and trail.size() < max_events:
-			rest = motion.advance(rest)
+			var gap := motion.gap()
+			motion.move(rest)
+			field.pass_time(minf(rest, gap) / SPEED)
+			rest -= gap
 			if rest < 0.0:
 				break
 			trail.append(motion.event.position)

@@ -1,6 +1,8 @@
 extends "res://tests/test_case.gd"
 ## 装甲の破壊処理。
 
+const ALL_LAYERS := (1 << ArmorField.LAYER_COUNT) - 1
+
 
 func test_carve_is_circular() -> void:
 	var field := solid_field()
@@ -8,34 +10,105 @@ func test_carve_is_circular() -> void:
 	field.carve(center, 40.0)
 	for y in range(field.position.y + 1, 490, 2):
 		for x in range(field.position.x + 1, 760, 2):
-			var broken := field.bits_at(Vector2(x, y)) != 7
+			var broken := field.bits_at(Vector2(x, y)) != ALL_LAYERS
 			check(broken == (center.distance_to(Vector2(x, y)) <= 40.0), "円の内外と破壊が不一致 (%d, %d)" % [x, y])
 
 
 func test_one_hit_removes_one_layer_each() -> void:
 	var field := solid_field()
-	field.carve(Vector2(460, 280), 40.0)
-	var before := field.mask.duplicate()
-	# 半分重なる位置：重なりは Layer 2、残りは Layer 1 だけが削れる。
-	field.carve(Vector2(490, 280), 40.0)
-	for i in before.size():
-		var lost := layers_left(before[i]) - layers_left(field.mask[i])
-		if before[i] != field.mask[i]:
-			check(lost == 1, "1回で %d 層削れた" % lost)
-			check((before[i] ^ field.mask[i]) == (before[i] & -before[i]), "最上位以外の層が削れた")
-	check(field.bits_at(Vector2(475, 280)) == 4, "重なりは Layer 3 が露出")
-	check(field.bits_at(Vector2(525, 280)) == 6, "新しい部分は Layer 2 が露出")
+	for current in ArmorField.LAYER_COUNT:
+		field.carve(Vector2(460, 280), 40.0)
+		var before := field.mask.duplicate()
+		# 半分重なる位置でも、削れるのは今の階層だけ。
+		var result := field.carve(Vector2(490, 280), 40.0)
+		for layer in ArmorField.LAYER_COUNT:
+			check((result.removed[layer] > 0) == (layer == current), "今の階層以外が削れた")
+		for i in before.size():
+			if before[i] != field.mask[i]:
+				check((before[i] ^ field.mask[i]) == 1 << current, "別の階層が削れた")
+		var below := ALL_LAYERS & ~((2 << current) - 1)
+		check(field.bits_at(Vector2(475, 280)) == below and field.bits_at(Vector2(525, 280)) == below, "すぐ下の階層が露出")
+		field.unlock_next()
+		field.pass_time(ArmorField.INVINCIBLE_TIME)
 
 
-func test_three_hits_expose_base() -> void:
+func test_locked_layer_is_untouchable() -> void:
 	var field := solid_field()
-	var expected := [6, 4, 0]
-	for i in 3:
-		var result := field.carve(Vector2(480, 280), 40.0)
-		check(field.bits_at(Vector2(480, 280)) == expected[i], "%d回目の露出層" % (i + 1))
-		check((result.exposed > 0) == (i == 2), "%d回目の下地露出通知" % (i + 1))
-	var fourth := field.carve(Vector2(480, 280), 40.0)
-	check(fourth.removed == PackedInt32Array([0, 0, 0]), "下地は壊れない")
+	var center := Vector2(480, 280)
+	field.carve(center, 60.0)
+	for i in 5:
+		check(_removed_total(field.carve(center, 60.0)) == 0, "未解放の階層は壊れない")
+	check(field.bits_at(center) == ALL_LAYERS - 1 and field.layer_ratio(1) == 0.0, "Layer 2 は残っている")
+	check(not field.is_solid_at(center) and not field.overlaps_ball(center), "未解放の階層に当たり判定がある")
+	# 穴の中は通り抜け、外側の Layer 1 には当たる。
+	check_near(field.trace(center, Vector2.UP, 500.0), 60.0 - BallPath.BALL_RADIUS, 3.0, "穴の縁までの距離")
+
+
+func test_unlock_at_ninety_percent() -> void:
+	# 100×100セルの装甲を1列ずつ壊し、90%ちょうどで解放されることを確かめる。
+	var field := solid_field(Rect2(200, 200, 200, 200))
+	var unlock_ratio := -1.0
+	var previous := 0.0
+	for x in range(180, 420):
+		var result := field.carve(Vector2(x - 1000, 300), 1005.0)
+		if result.unlocked:
+			check(unlock_ratio < 0.0, "解放は1回だけ通知される")
+			unlock_ratio = field.layer_ratio(0)
+			var broken: float = previous + result.removed[0] / 10000.0
+			check(previous < 0.9 and broken >= 0.9 and broken < 0.93, "90%%ちょうどで解放されない: %f" % broken)
+			check(unlock_ratio == 1.0 and field.bits_at(Vector2(399, 399)) == ALL_LAYERS - 1, "残り1割の Layer 1 が自動で消える")
+			check(field.layer_ratio(1) == 0.0, "解放した一撃では Layer 2 は壊れない")
+			check(field.is_solid_at(Vector2(250, 300)), "解放で当たり判定が付く")
+			break
+		check(field.open_layers == 1, "早すぎる解放")
+		previous = field.layer_ratio(0)
+	check(unlock_ratio >= 0.9, "解放されない")
+	var blocked := field.carve(Vector2(250, 300), 20.0)
+	check(blocked.blocked and blocked.removed[1] == 0, "解放直後は無敵")
+	field.pass_time(0.99)
+	check(field.carve(Vector2(250, 300), 20.0).blocked, "1秒たつまで無敵")
+	field.pass_time(0.02)
+	check(field.carve(Vector2(250, 300), 20.0).removed[1] > 0, "無敵が切れた後は Layer 2 が壊れる")
+
+
+func test_hardness_per_layer() -> void:
+	for step in 4:
+		var field := solid_field()
+		field.hardness_step = step
+		for layer in ArmorField.LAYER_COUNT:
+			var needed := 1 + layer * step
+			check(field.hardness() == needed, "Layer %d の硬さ" % (layer + 1))
+			for i in range(1, needed + 1):
+				check(field.is_solid_at(Vector2(480, 280)), "壊れるまでは弾が当たる")
+				var removed := _removed_total(field.carve(Vector2(480, 280), 40.0))
+				check((removed > 0) == (i == needed), "%d発目で壊れた/壊れない (硬さ %d)" % [i, needed])
+			check(not field.is_solid_at(Vector2(480, 280)), "必要数で穴が開く")
+			field.unlock_next()
+			field.pass_time(ArmorField.INVINCIBLE_TIME)
+			check(field.damage.count(0) == field.damage.size(), "傷は次の階層へ持ち越さない")
+
+
+func test_damage_is_counted_per_place() -> void:
+	var field := solid_field()
+	field.hardness_step = 1
+	field.unlock_next()
+	check(field.carve(Vector2(480, 280), 40.0).blocked and field.damage.count(0) == field.damage.size(), "無敵時間中は傷も付かない")
+	field.pass_time(ArmorField.INVINCIBLE_TIME)
+	field.carve(Vector2(460, 280), 40.0)
+	field.carve(Vector2(490, 280), 40.0)
+	check(not field.is_solid_at(Vector2(475, 280)), "2発が重なった所だけ壊れる")
+	check(field.is_solid_at(Vector2(425, 280)) and field.is_solid_at(Vector2(525, 280)), "1発だけの所は残る")
+	field.reset()
+	check(field.damage.count(0) == field.damage.size(), "リセットで傷が消える")
+
+
+func test_ball_inside_when_unlocked_escapes() -> void:
+	var field := solid_field()
+	field.carve(Vector2(480, 280), 100.0)
+	field.unlock_next()
+	check(field.overlaps_ball(Vector2(480, 280)), "解放で装甲の中に入る")
+	var event := BallPath.next_event(field, PLAY_RECT, Vector2(480, 280), Vector2.UP, 642.0)
+	check(event.kind == BallPath.Kind.WALL and event.position.y == 28.0, "中の弾は装甲を壊さず外へ抜ける")
 
 
 func test_ratios() -> void:
@@ -43,12 +116,16 @@ func test_ratios() -> void:
 	check(field.total_ratio() == 0.0, "初期値 0")
 	field.carve(Vector2(480, 280), 40.0)
 	check_near(field.layer_ratio(0), PI * 1600.0 / (560.0 * 420.0), 0.0005, "Layer 1 破壊率")
-	check(field.layer_ratio(1) == 0.0 and field.layer_ratio(2) == 0.0, "下層は 0 のまま")
-	check_near(field.total_ratio(), field.layer_ratio(0) / 3.0, 1e-6, "全体の破壊率")
-	for i in 3:
-		field.carve(Vector2(480, 280), 1000.0)
-	check(field.total_ratio() == 1.0 and field.layer_ratio(2) == 1.0, "全破壊で 1")
+	check(field.layer_ratio(1) == 0.0, "下層は 0 のまま")
+	check_near(field.total_ratio(), field.layer_ratio(0) / ArmorField.LAYER_COUNT, 1e-6, "全体の破壊率")
+	for layer in ArmorField.LAYER_COUNT:
+		check(field.open_layers == layer + 1, "全面破壊1回につき1階層進む")
+		var exposed: int = field.carve(Vector2(480, 280), 1000.0).exposed
+		field.pass_time(ArmorField.INVINCIBLE_TIME)
+		check((exposed > 0) == (layer == ArmorField.LAYER_COUNT - 1), "最後の階層を壊したときだけ下地が出る")
+	check(field.total_ratio() == 1.0 and field.layer_ratio(ArmorField.LAYER_COUNT - 1) == 1.0, "全破壊で 1")
 	check(field.mask.count(0) == field.mask.size(), "全破壊で残存なし")
+	check(_removed_total(field.carve(Vector2(480, 280), 40.0)) == 0, "下地は壊れない")
 
 
 func test_edges_and_outside() -> void:
@@ -73,6 +150,9 @@ func test_collision_matches_mask() -> void:
 	var field := art_field()
 	seed(7)
 	for i in 60:
+		if i == 30 and field.open_layers == 1:
+			field.unlock_next()
+			field.pass_time(ArmorField.INVINCIBLE_TIME)
 		field.carve(Vector2(randf_range(200, 760), randf_range(70, 490)), randf_range(15, 90))
 		# 判定キャッシュと、破壊状態を直接調べた結果が一致する。
 		for j in 200:
@@ -88,20 +168,21 @@ func test_reset_restores_everything() -> void:
 		field.carve(Vector2(480, 280), 120.0)
 	field.trace(Vector2(480, 640), Vector2.UP, 600.0)
 	field.reset()
+	check(field.open_layers == 1, "階層の解放も戻る")
 	check(field.mask == fresh.mask and field.remaining == fresh.remaining, "初期状態と一致")
 	check(field.trace(Vector2(480, 640), Vector2.UP, 600.0) == fresh.trace(Vector2(480, 640), Vector2.UP, 600.0), "判定も元通り")
 
 
-func test_clone_is_independent() -> void:
-	var field := solid_field()
-	var copy := field.clone()
-	copy.carve(Vector2(480, 280), 40.0)
-	check(field.bits_at(Vector2(480, 280)) == 7 and field.total_ratio() == 0.0, "予測用の破壊が本体へ漏れた")
+func _removed_total(result: Dictionary) -> int:
+	var total := 0
+	for count: int in result.removed:
+		total += count
+	return total
 
 
 func _touches(field: ArmorField, center: Vector2) -> bool:
 	for y in range(-4, 5):
 		for x in range(-4, 5):
-			if x * x + y * y <= 16 and field.bits_at(center + Vector2(x, y) * ArmorField.CELL) != 0:
+			if x * x + y * y <= 16 and field.is_solid_at(center + Vector2(x, y) * ArmorField.CELL):
 				return true
 	return false

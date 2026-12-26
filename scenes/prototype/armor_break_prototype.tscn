@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=15 format=3]
 
 [ext_resource type="Script" path="res://scripts/prototype/armor_break_prototype.gd" id="1"]
 [ext_resource type="Script" path="res://scripts/prototype/armor_view.gd" id="2"]
@@ -7,10 +7,11 @@
 [ext_resource type="Script" path="res://scripts/prototype/actors_view.gd" id="5"]
 [ext_resource type="Script" path="res://scripts/prototype/prototype_hud.gd" id="6"]
 [ext_resource type="Shader" path="res://shaders/armor_layers.gdshader" id="7"]
-[ext_resource type="Texture2D" path="res://assets/prototype/layer_1_outer.png" id="8"]
-[ext_resource type="Texture2D" path="res://assets/prototype/layer_2_inner.png" id="9"]
-[ext_resource type="Texture2D" path="res://assets/prototype/layer_3_final.png" id="10"]
-[ext_resource type="Texture2D" path="res://assets/prototype/layer_4_base.png" id="11"]
+[ext_resource type="Texture2D" path="res://assets/prototype/character/layer_1_coat.png" id="8"]
+[ext_resource type="Texture2D" path="res://assets/prototype/character/layer_2_cardigan.png" id="9"]
+[ext_resource type="Texture2D" path="res://assets/prototype/character/layer_3_shirt.png" id="10"]
+[ext_resource type="Texture2D" path="res://assets/prototype/character/layer_4_tanktop.png" id="12"]
+[ext_resource type="Texture2D" path="res://assets/prototype/character/layer_5_shorts.png" id="11"]
 
 [sub_resource type="ShaderMaterial" id="mat"]
 shader = ExtResource("7")
@@ -52,9 +53,10 @@ color = Color(0.27, 0.34, 0.44, 1)
 
 [node name="Armor" type="Node2D" parent="."]
 material = SubResource("mat")
-position = Vector2(200, 70)
+position = Vector2(335, 40)
 script = ExtResource("2")
-armor_textures = Array[Texture2D]([ExtResource("8"), ExtResource("9"), ExtResource("10")])
+display_size = Vector2(290, 580)
+armor_textures = Array[Texture2D]([ExtResource("8"), ExtResource("9"), ExtResource("10"), ExtResource("12")])
 base_texture = ExtResource("11")
 
 [node name="Prediction" type="Node2D" parent="."]

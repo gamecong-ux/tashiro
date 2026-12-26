@@ -16,7 +16,8 @@
 | `scenes/prototype/` | 検証シーン（現在のメインシーン） |
 | `scripts/prototype/` | 検証シーンのスクリプト |
 | `shaders/` | シェーダー |
-| `assets/prototype/` | 仮素材（`tools/generate_placeholder_art.gd` で生成） |
+| `assets/prototype/character/` | 立ち絵の5枚（`coat` / `cardigan` / `shirt` / `tanktop` / `shorts` の `.webp` から `tools/build_character_layers.gd` で生成） |
+| `assets/prototype/` | ロボットの仮素材。テスト用（`tools/generate_placeholder_art.gd` で生成） |
 | `tools/` | 開発用スクリプト |
 | `tests/` | 自動テスト |
 | `docs/` | 仕様書と実装ログ |
@@ -26,7 +27,6 @@
 - 変数・引数・戻り値に型を付ける。インデントはタブ、コメントは日本語。
 - 装甲の状態は `ArmorField` だけが持つ。描画と衝突判定は必ず同じデータを参照する。
 - 弾の軌道計算は `BallPath` に集約し、実際の移動と予測表示で同じ関数を使う。
-- 倍速は弾と演出に渡す時間へ掛ける。`Engine.time_scale` は変更しない（バー操作に影響するため）。
 - 調整値は `PrototypeTuning` に置く。
 - ゲームルールの変更や機能追加を独断で行わない。
 

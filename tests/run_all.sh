@@ -4,8 +4,8 @@ cd "$(dirname "$0")/.." || exit 1
 : "${GODOT:?環境変数 GODOT に Godot の console 版実行ファイルを指定してください}"
 "$GODOT" --headless --path . --import >/dev/null 2>&1
 logs=$(mktemp -d)
-# 「ファイル名:引数」。時間のかかるランダムプレイは3分割する。
-names=(test_armor_field test_ball_path test_prototype_scene test_random_play:0:4 test_random_play:4:8 test_random_play:8:12)
+# 「ファイル名:引数」。時間のかかるものは分割する。
+names=(test_armor_field test_ball_path test_prototype_scene:+rapid test_prototype_scene:-rapid test_random_play:0:4 test_random_play:4:8 test_random_play:8:12)
 pids=()
 for name in "${names[@]}"; do
 	IFS=: read -r file from to <<<"$name"

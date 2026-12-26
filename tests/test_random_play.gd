@@ -19,22 +19,31 @@ func _play(runs: Array) -> void:
 		var dir := Vector2.UP.rotated(randf_range(-1.2, 1.2))
 		var since_line := 0
 		var max_since_line := 0
+		# 階層の解放時に装甲の中にいた弾は、抜けるまでの1区間だけ重なりを許す。
+		var escaping := false
 		for i in 500:
 			var event := BallPath.next_event(field, PLAY_RECT, origin, dir, LINE_Y)
-			_check_segment(field, origin, event.position)
+			if not escaping:
+				_check_segment(field, origin, event.position)
+			escaping = false
 			check(PLAY_RECT.grow(-7.9).has_point(event.position), "領域外へ出た %s" % event.position)
 			since_line += 1
 			if event.kind == BallPath.Kind.ARMOR:
 				check(event.position.distance_to(origin) >= 0.5, "同じ場所で続けて衝突した")
 				var before := field.mask.duplicate()
+				var before_damage := field.damage.duplicate()
+				field.pass_time(ArmorField.INVINCIBLE_TIME)
 				var result := field.carve(event.contact, radius)
-				var removed: int = result.removed[0] + result.removed[1] + result.removed[2]
-				check(removed > 0, "当たったのに壊れない")
+				escaping = result.unlocked
+				var removed := 0
+				for count: int in result.removed:
+					removed += count
+				check(removed > 0 or field.damage != before_damage, "当たったのに壊れも傷付きもしない")
 				var changed := 0
 				for c in before.size():
 					if before[c] != field.mask[c]:
 						changed += 1
-				check(changed == removed, "同一座標で複数層が削れた")
+				check(changed == removed or result.unlocked, "同一座標で複数層が削れた")
 			check(absf(event.out_dir.y) >= 0.099, "真横に進んでいる")
 			check_near(event.out_dir.length(), 1.0, 0.001, "向きの長さ")
 			origin = event.out_position
@@ -42,7 +51,7 @@ func _play(runs: Array) -> void:
 			if event.kind == BallPath.Kind.LINE:
 				max_since_line = maxi(max_since_line, since_line)
 				since_line = 0
-				dir = BallPath.bar_direction(origin.x + randf_range(-80, 80), origin.x, 160.0, 70.0)
+				dir = Vector2.UP.rotated(deg_to_rad(randf_range(-70, 70)))
 		max_since_line = maxi(max_since_line, since_line)
 		check(max_since_line < 250, "弾が戻ってこない（%d回連続反射）" % max_since_line)
 		print("  半径%d: 破壊率 %.0f%%, 戻るまでの最大反射数 %d" % [radius, field.total_ratio() * 100, max_since_line])

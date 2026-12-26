@@ -3,12 +3,20 @@ extends RefCounted
 ## 多層装甲の破壊状態と衝突判定。
 ##
 ## CELL px 四方のセルごとに「残っている装甲層」をビットで保持する。
-##   bit0 = Layer 1（外部） / bit1 = Layer 2（内部） / bit2 = Layer 3（最終）
+##   bit0 = Layer 1（一番上） / bit1 = Layer 2 / bit2 = Layer 3 / bit3 = Layer 4
 ## 描画（シェーダー）も衝突判定も同じ [member mask] を参照するため、両者はずれない。
-## Layer 4（下地）は判定を持たないので、このクラスでは扱わない。
+## 一番下の下地は判定を持たないので、このクラスでは扱わない。
+##
+## 上の階層を UNLOCK_RATIO 以上壊すまで、下の階層は解放されない。
+## 未解放の階層は壊れず、弾も当たらずに通り抜ける。解放時、上の階層の残りは自動で消える。
 
 const CELL := 2.0
-const LAYER_COUNT := 3
+## 壊せる階層の数。変えるときは armor_layers.gdshader も合わせる。
+const LAYER_COUNT := 4
+## 次の階層を解放するのに必要な破壊率。
+const UNLOCK_RATIO := 0.9
+## 解放された階層が壊れない時間（秒）。この間、弾は跳ね返るだけになる。
+const INVINCIBLE_TIME := 1.0
 ## 格子の外周に設ける空きセル。法線計算などが配列外を参照しないための余白。
 const PAD := 10
 const NORMAL_RADIUS_CELLS := 8
@@ -22,8 +30,16 @@ var ball_radius := 8.0
 var width := 0
 var height := 0
 var mask := PackedByteArray()
-var totals := PackedInt32Array([0, 0, 0])
-var remaining := PackedInt32Array([0, 0, 0])
+var totals := PackedInt32Array()
+var remaining := PackedInt32Array()
+## 解放済みの階層数。上から順にこの数だけ壊せる。
+var open_layers := 1
+## 無敵時間の残り（秒）。
+var invincible_left := 0.0
+## 1階層深くなるごとに増える硬さ（必要な命中数）。
+var hardness_step := 1
+## 今の階層で、各セルが受けた命中数。壊れると 0 に戻る。描画の不透明度にも使う。
+var damage := PackedByteArray()
 
 var _initial_mask := PackedByteArray()
 ## 「弾の中心がそのセルにあると装甲に触れるか」の遅延計算キャッシュ。
@@ -46,7 +62,8 @@ func setup(images: Array[Image], field_position: Vector2, field_size: Vector2, r
 	height = cells_y + PAD * 2
 	_initial_mask = PackedByteArray()
 	_initial_mask.resize(width * height)
-	totals = PackedInt32Array([0, 0, 0])
+	totals = PackedInt32Array()
+	totals.resize(LAYER_COUNT)
 	for layer in LAYER_COUNT:
 		var image := images[layer]
 		var scale_x := float(image.get_width()) / cells_x
@@ -65,32 +82,28 @@ func setup(images: Array[Image], field_position: Vector2, field_size: Vector2, r
 func reset() -> void:
 	mask = _initial_mask.duplicate()
 	remaining = totals.duplicate()
+	open_layers = 1
+	invincible_left = 0.0
+	damage = PackedByteArray()
+	damage.resize(width * height)
 	_blocked = PackedByteArray()
 	_blocked.resize(width * height)
 
 
-## 予測計算用の複製。元の装甲には影響しない。
-func clone() -> ArmorField:
-	var copy := ArmorField.new()
-	copy.position = position
-	copy.size = size
-	copy.ball_radius = ball_radius
-	copy.width = width
-	copy.height = height
-	copy.totals = totals
-	copy._initial_mask = _initial_mask
-	copy._ball_offsets = _ball_offsets
-	copy._normal_offsets = _normal_offsets
-	copy.mask = mask.duplicate()
-	copy.remaining = remaining.duplicate()
-	copy._blocked = _blocked.duplicate()
-	return copy
-
-
-## center を中心とする円内の各セルから、最上位の層を1層だけ取り除く。
-## 戻り値: { removed: 層ごとの破壊セル数, exposed: 下地が露出したセル数 }
+## center を中心とする円内の各セルへ1発分の傷を付け、硬さに達したセルの最上位の層を1層だけ取り除く。
+## 未解放の階層は傷付かない。
+## 戻り値: { removed: 円内で壊した層ごとのセル数, exposed: 下地が露出したセル数, unlocked: 次の階層を解放したか,
+##   blocked: 無敵時間中で壊れなかったか }
 func carve(center: Vector2, radius: float) -> Dictionary:
-	var removed := PackedInt32Array([0, 0, 0])
+	var removed := PackedInt32Array()
+	removed.resize(LAYER_COUNT)
+	if invincible_left > 0.0:
+		return { "removed": removed, "exposed": 0, "unlocked": false, "blocked": true }
+	# 上の階層は解放時に消えているので、今壊せるのは解放済みのうち一番下の1層だけ。
+	var layer := open_layers - 1
+	var bit := 1 << layer
+	var count := 0
+	var needed := hardness()
 	var exposed := 0
 	var cx := (center.x - position.x) / CELL + PAD
 	var cy := (center.y - position.y) / CELL + PAD
@@ -105,19 +118,49 @@ func carve(center: Vector2, radius: float) -> Dictionary:
 		var row := y * width
 		for i in range(row + x0, row + x1 + 1):
 			var bits := mask[i]
-			if bits == 0:
+			if bits & bit == 0:
 				continue
-			var top := bits & -bits
-			bits ^= top
+			if damage[i] + 1 < needed:
+				damage[i] += 1
+				continue
+			damage[i] = 0
+			bits ^= bit
 			mask[i] = bits
-			removed[top >> 1] += 1
+			count += 1
 			if bits == 0:
 				exposed += 1
-	for layer in LAYER_COUNT:
-		remaining[layer] -= removed[layer]
-	if exposed > 0:
+	removed[layer] = count
+	remaining[layer] -= count
+	if count > 0:
 		_invalidate_blocked(cx, cy, r)
-	return { "removed": removed, "exposed": exposed }
+	var unlocked := open_layers < LAYER_COUNT and layer_ratio(layer) >= UNLOCK_RATIO
+	if unlocked:
+		unlock_next()
+	return { "removed": removed, "exposed": exposed, "unlocked": unlocked, "blocked": false }
+
+
+## 残っている上の階層をすべて消し、次の階層を壊せるようにして当たり判定を持たせる。
+func unlock_next() -> void:
+	var locked := ~_open_mask()
+	for i in mask.size():
+		if mask[i] != 0:
+			mask[i] &= locked
+	for layer in open_layers:
+		remaining[layer] = 0
+	open_layers = mini(open_layers + 1, LAYER_COUNT)
+	damage.fill(0)
+	invincible_left = INVINCIBLE_TIME
+	_blocked.fill(UNKNOWN)
+
+
+## 今の階層で、同じ場所を壊すのに必要な命中数。
+func hardness() -> int:
+	return 1 + (open_layers - 1) * hardness_step
+
+
+## 無敵時間を進める。
+func pass_time(seconds: float) -> void:
+	invincible_left = maxf(invincible_left - seconds, 0.0)
 
 
 func layer_ratio(layer: int) -> float:
@@ -142,6 +185,11 @@ func bits_at(point: Vector2) -> int:
 	if x < 0 or y < 0 or x >= width or y >= height:
 		return 0
 	return mask[y * width + x]
+
+
+## 指定座標に、弾が当たる（解放済みの）装甲が残っているか。
+func is_solid_at(point: Vector2) -> bool:
+	return bits_at(point) & _open_mask() != 0
 
 
 ## 弾の中心がその座標にあるとき、装甲に重なるか。
@@ -196,7 +244,8 @@ func trace(origin: Vector2, dir: Vector2, max_dist: float) -> float:
 		next_y = (y + (1 if dy > 0.0 else 0) - py) / dy
 		delta_y = absf(1.0 / dy)
 
-	# 開始地点が既に重なっている場合は、一度抜けるまで衝突とみなさない（埋まり防止の保険）。
+	# 開始地点が既に重なっている場合は、一度抜けるまで衝突とみなさない。
+	# 階層が解放された瞬間に装甲の中を飛んでいた弾は、これにより外へ抜ける。
 	var escaping := _is_blocked(x, y)
 	while true:
 		var t: float
@@ -223,12 +272,17 @@ func trace(origin: Vector2, dir: Vector2, max_dist: float) -> float:
 ## 直前の trace() が当たった場所の外向き法線。周囲の残存セルの重心から求める。
 func hit_normal() -> Vector2:
 	var sum := Vector2.ZERO
+	var open := _open_mask()
 	for offset in _normal_offsets:
 		var x := _hit_x + offset.x
 		var y := _hit_y + offset.y
-		if x >= 0 and y >= 0 and x < width and y < height and mask[y * width + x] != 0:
+		if x >= 0 and y >= 0 and x < width and y < height and mask[y * width + x] & open != 0:
 			sum -= Vector2(offset)
 	return sum.normalized()
+
+
+func _open_mask() -> int:
+	return (1 << open_layers) - 1
 
 
 func _build_offsets() -> void:
@@ -252,10 +306,11 @@ func _is_blocked(x: int, y: int) -> bool:
 	if state != UNKNOWN:
 		return state == BLOCKED
 	state = FREE
+	var open := _open_mask()
 	var reach := ceili(ball_radius / CELL)
 	if x >= reach and y >= reach and x < width - reach and y < height - reach:
 		for offset in _ball_offsets:
-			if mask[index + offset] != 0:
+			if mask[index + offset] & open != 0:
 				state = BLOCKED
 				break
 	_blocked[index] = state

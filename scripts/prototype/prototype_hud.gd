@@ -2,16 +2,12 @@ class_name PrototypeHud
 extends PanelContainer
 ## 検証用UI。状態の表示と調整値の変更だけを行う。
 
-const LAYER_NAMES := ["Layer 1 外部装甲", "Layer 2 内部装甲", "Layer 3 最終装甲"]
-const HELP := {
-	false: "マウス横移動: バー\n左クリック: 発射\n右クリック長押し: 倍速\n1 / 2: モードA / B　　R: リセット",
-	true: "マウス: 照準\n左クリック: 発射\n1 / 2: モードA / B　　R: リセット",
-}
+const LAYER_NAMES := ["Layer 1 コート", "Layer 2 カーディガン", "Layer 3 シャツ", "Layer 4 タンクトップ"]
+const HELP := "マウス: 照準\n左クリック: 発射（続けて撃てる）\nR: リセット"
 
 var _tuning: PrototypeTuning
-var _mode_label: Label
 var _status_label: Label
-var _help_label: Label
+var _layer_label: Label
 var _bars: Array[ProgressBar] = []
 var _bar_labels: Array[Label] = []
 var _sliders := {}
@@ -25,11 +21,12 @@ func setup(tuning: PrototypeTuning) -> void:
 	box.add_theme_constant_override("separation", 5)
 	add_child(box)
 
-	_mode_label = _label(box, 19, Color("ffe08a"))
 	_status_label = _label(box, 14)
 	box.add_child(HSeparator.new())
-	for i in 4:
-		_add_ratio_row(box, LAYER_NAMES[i] if i < 3 else "全体", HitEffects.LAYER_COLORS[i] if i < 3 else Color("7fe0a8"))
+	for i in ArmorField.LAYER_COUNT:
+		_add_ratio_row(box, LAYER_NAMES[i], HitEffects.LAYER_COLORS[i])
+	_add_ratio_row(box, "全体", Color("7fe0a8"))
+	_layer_label = _label(box, 14, Color("ffe08a"))
 	box.add_child(HSeparator.new())
 	for key: String in PrototypeTuning.SLIDERS:
 		_add_slider(box, key)
@@ -49,25 +46,35 @@ func setup(tuning: PrototypeTuning) -> void:
 	button.pressed.connect(_tuning.restore_defaults)
 	box.add_child(button)
 	box.add_child(HSeparator.new())
-	_help_label = _label(box, 14, Color("b9c6d3"))
+	_label(box, 14, Color("b9c6d3")).text = HELP
 
 	_tuning.changed.connect(_sync_controls)
 	_sync_controls()
 
 
 func set_ratios(field: ArmorField) -> void:
-	for i in 4:
-		var ratio := field.layer_ratio(i) if i < 3 else field.total_ratio()
+	for i in ArmorField.LAYER_COUNT + 1:
+		var ratio := field.layer_ratio(i) if i < ArmorField.LAYER_COUNT else field.total_ratio()
 		_bars[i].value = ratio * 100.0
 		_bar_labels[i].text = "%.1f%%" % (ratio * 100.0)
+		if i < ArmorField.LAYER_COUNT and i >= field.open_layers:
+			_bar_labels[i].text = "未解放"
 
 
-func set_status(mode_b: bool, flying: bool, game_speed: float) -> void:
-	_mode_label.text = "モードB：直接発射型" if mode_b else "モードA：王道ブロック崩し型"
-	_help_label.text = HELP[mode_b]
-	_status_label.text = "%s ／ ゲーム速度 %.1f倍 ／ FPS %d\n弾速 %d px/秒 ／ 破壊半径 %d px" % [
-		"飛行中" if flying else "発射待ち", game_speed, Engine.get_frames_per_second(),
-		roundi(_tuning.ball_speed * game_speed), roundi(_tuning.break_radius)]
+func set_layer(field: ArmorField) -> void:
+	var text := "Layer %d：同じ場所に%d発で壊れる\n" % [field.open_layers, field.hardness()]
+	if field.invincible_left > 0.0:
+		text += "無敵中 あと%.1f秒" % field.invincible_left
+	elif field.open_layers < ArmorField.LAYER_COUNT:
+		text += "%d%% 壊すと次の階層へ" % roundi(ArmorField.UNLOCK_RATIO * 100.0)
+	else:
+		text += "最後の階層を破壊中"
+	_layer_label.text = text
+
+
+func set_status(ball_count: int) -> void:
+	_status_label.text = "%s ／ FPS %d" % [
+		"飛行中 %d発" % ball_count if ball_count > 0 else "発射待ち", Engine.get_frames_per_second()]
 
 
 func _label(parent: Control, font_size: int, color := Color.WHITE) -> Label:
@@ -83,7 +90,7 @@ func _add_ratio_row(box: Control, title: String, color: Color) -> void:
 	box.add_child(row)
 	var title_label := _label(row, 14)
 	title_label.text = title
-	title_label.custom_minimum_size.x = 122
+	title_label.custom_minimum_size.x = 150
 	var bar := ProgressBar.new()
 	bar.show_percentage = false
 	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL

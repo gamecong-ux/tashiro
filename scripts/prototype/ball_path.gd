@@ -33,12 +33,9 @@ class PathEvent:
 class Prediction:
 	extends RefCounted
 	var points := PackedVector2Array()
-	## points のうち最初に装甲へ当たる点の番号。当たらなければ -1。
-	var armor_index := -1
+	## 最後の点が装甲への着弾か。違えば下まで戻る軌道。
+	var hits_armor := false
 	var out_dir := Vector2.ZERO
-	var reaches_line := false
-	## 予測した破壊を反映した装甲。
-	var field: ArmorField
 
 
 ## 次に起きる衝突を求める。play_rect は壁の内側、line_y は下方向の判定線（弾の中心）。
@@ -88,40 +85,17 @@ static func next_event(field: ArmorField, play_rect: Rect2, origin: Vector2, dir
 	return event
 
 
-## バーのどこに当たったかだけで反射方向を決める。中央=真上、両端=最大角度、中間は比例。
-static func bar_direction(ball_x: float, bar_x: float, bar_width: float, max_angle_deg: float) -> Vector2:
-	var offset := clampf((ball_x - bar_x) / (bar_width * 0.5), -1.0, 1.0)
-	return Vector2.UP.rotated(deg_to_rad(offset * max_angle_deg))
-
-
-static func bar_catches(ball_x: float, bar_x: float, bar_width: float) -> bool:
-	return absf(ball_x - bar_x) <= bar_width * 0.5 + BALL_RADIUS
-
-
-## line_y に届くか、装甲に max_armor_hits 回を超えて当たるまで軌道をたどる。
-## 装甲に当たった後は、複製した装甲へ破壊を反映しながら続ける。
-static func predict(field: ArmorField, play_rect: Rect2, origin: Vector2, dir: Vector2, line_y: float,
-		max_armor_hits: int, break_radius: float) -> Prediction:
+## 次に装甲へ当たるか、line_y に届くまでの軌道。
+static func predict(field: ArmorField, play_rect: Rect2, origin: Vector2, dir: Vector2, line_y: float) -> Prediction:
 	var result := Prediction.new()
-	result.field = field
 	result.points.append(origin)
-	var hits := 0
 	for i in MAX_EVENTS:
-		var event := next_event(result.field, play_rect, origin, dir, line_y)
+		var event := next_event(field, play_rect, origin, dir, line_y)
 		result.points.append(event.position)
 		result.out_dir = event.out_dir
-		if event.kind == Kind.LINE:
-			result.reaches_line = true
+		result.hits_armor = event.kind == Kind.ARMOR
+		if event.kind != Kind.WALL:
 			break
-		if event.kind == Kind.ARMOR:
-			if result.armor_index < 0:
-				result.armor_index = result.points.size() - 1
-			hits += 1
-			if hits > max_armor_hits:
-				break
-			if hits == 1:
-				result.field = field.clone()
-			result.field.carve(event.contact, break_radius)
 		origin = event.out_position
 		dir = event.out_dir
 	return result
